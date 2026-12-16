@@ -1,0 +1,54 @@
+name: Build BeeLock APK (Manual Only, No Secrets)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build type (debug or release)'
+        required: true
+        default: 'release'
+      version_name:
+        description: 'Version Name'
+        required: true
+        default: '1.0.1'
+      version_code:
+        description: 'Version Code (increment for updates)'
+        required: true
+        default: '2'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build APK
+        env:
+          ORG_GRADLE_PROJECT_versionName: ${{ inputs.version_name }}
+          ORG_GRADLE_PROJECT_versionCode: ${{ inputs.version_code }}
+        run: |
+          if [ "${{ inputs.build_type }}" = "debug" ]; then
+            ./gradlew assembleDebug --stacktrace
+          else
+            ./gradlew assembleRelease --stacktrace
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeeLock-${{ inputs.version_name }}-${{ inputs.build_type }}-apk
+          path: app/build/outputs/apk/${{ inputs.build_type }}/*.apk
+          if-no-files-found: error
