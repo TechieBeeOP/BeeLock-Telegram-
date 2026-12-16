@@ -1,18 +1,18 @@
-name: Build BeeLock APK (Manual Only, No Secrets)
+name: Build BeeLock APK (Manual Only)
 
 on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Build type (debug or release)'
+        description: 'Build variant (debug or release)'
         required: true
         default: 'release'
       version_name:
-        description: 'Version Name'
+        description: 'App versionName'
         required: true
         default: '1.0.1'
       version_code:
-        description: 'Version Code (increment for updates)'
+        description: 'Monotonic versionCode (increment for updates)'
         required: true
         default: '2'
 
@@ -29,14 +29,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Verify Android SDK path
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "Using Android SDK at: $SDK_DIR"
+          ls -la "$SDK_DIR" || true
 
-      - name: Make gradlew executable
+      - name: Grant execute permission to Gradle wrapper
         run: chmod +x ./gradlew
 
       - name: Build APK
         env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
           ORG_GRADLE_PROJECT_versionName: ${{ inputs.version_name }}
           ORG_GRADLE_PROJECT_versionCode: ${{ inputs.version_code }}
         run: |
@@ -49,6 +54,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BeeLock-${{ inputs.version_name }}-${{ inputs.build_type }}-apk
+          name: BeeLock-v${{ inputs.version_name }}-${{ inputs.build_type }}-apk
           path: app/build/outputs/apk/${{ inputs.build_type }}/*.apk
           if-no-files-found: error
