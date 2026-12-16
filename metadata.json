@@ -1,0 +1,6 @@
+{
+  "name": "BeeLock",
+  "description": "Personal encrypted vault, device file manager, and TDLib-ready Telegram Cloud workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

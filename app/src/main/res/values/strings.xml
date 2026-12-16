@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">BeeLock</string>
+    <string name="tagline_subtitle">Personal Vault &amp; Telegram Cloud</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_cloud">Cloud</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_tools">Tools</string>
+    <string name="search_hint_home">Search files, photos, people</string>
+    <string name="search_hint_full">Search files and folders</string>
+    <string name="private_vault_title">Private Vault</string>
+    <string name="private_vault_subtitle">End-to-end encrypted · PIN protected</string>
+    <string name="tools_title">Tools</string>
+    <string name="tools_subtitle">Free up space and manage your files</string>
+    <string name="settings_title">Settings</string>
+    <string name="cloud_title">Cloud</string>
+    <string name="internal_storage_title">Internal Storage</string>
+    <string name="telegram_disclaimer_title">Your Telegram account, your responsibility</string>
+    <string name="telegram_disclaimer_meta">4 things to know · 1 min read</string>
+    <string name="beelock_version">Version 1.0.0</string>
+</resources>
