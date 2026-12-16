@@ -1,0 +1,56 @@
+name: Unzip beelock.zip
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: 'Path to zip file in repository'
+        required: true
+        default: 'beelock.zip'
+      target_dir:
+        description: 'Target directory to extract into (. for repo root)'
+        required: true
+        default: '.'
+      remove_zip:
+        description: 'Delete the zip file after extracting (true/false)'
+        required: true
+        default: 'false'
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate zip file exists
+        run: |
+          if [ ! -f "${{ inputs.zip_path }}" ]; then
+            echo "Zip file not found: ${{ inputs.zip_path }}"
+            exit 1
+          fi
+          mkdir -p "${{ inputs.target_dir }}"
+
+      - name: Extract zip archive
+        run: |
+          unzip -o "${{ inputs.zip_path }}" -d "${{ inputs.target_dir }}"
+
+      - name: Remove zip file if requested
+        if: ${{ inputs.remove_zip == 'true' }}
+        run: |
+          rm -f "${{ inputs.zip_path }}"
+
+      - name: Commit and push extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Extract ${{ inputs.zip_path }}"
+            git push
+          fi
