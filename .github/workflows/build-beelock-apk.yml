@@ -7,12 +7,16 @@ on:
         description: 'Build variant (debug or release)'
         required: true
         default: 'release'
-      version_name:
-        description: 'App versionName'
+      base_version_name:
+        description: 'Base versionName (e.g. 1.0.1)'
         required: true
         default: '1.0.1'
-      version_code:
-        description: 'Monotonic versionCode (increment for updates)'
+      auto_bump_patch:
+        description: 'Auto increment patch versionName (1.0.1 -> 1.0.2) with each build (true or false)'
+        required: true
+        default: 'false'
+      min_version_code:
+        description: 'Minimum starting versionCode before auto-increment (e.g. 2)'
         required: true
         default: '2'
       publish_release:
@@ -29,6 +33,68 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next versionCode and versionName
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MIN_VC: ${{ inputs.min_version_code }}
+          BASE_VN: ${{ inputs.base_version_name }}
+          BUMP_PATCH: ${{ inputs.auto_bump_patch }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, json, urllib.request
+
+          min_vc = int(os.environ.get("MIN_VC", "2"))
+          base_vn = os.environ.get("BASE_VN", "1.0.1").strip()
+          bump_patch = os.environ.get("BUMP_PATCH", "false").strip().lower() == "true"
+          token = os.environ.get("GH_TOKEN", "")
+          repo = os.environ.get("REPO", "")
+
+          tags = []
+          if token and repo:
+              url = f"https://api.github.com/repos/{repo}/tags?per_page=100"
+              req = urllib.request.Request(url, headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "BeeLock-Workflow"
+              })
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      data = json.loads(resp.read().decode("utf-8"))
+                      tags = [item.get("name", "") for item in data if isinstance(item, dict)]
+              except Exception as e:
+                  print(f"Warning fetching tags: {e}")
+
+          max_vc = min_vc - 1
+          for t in tags:
+              m = re.search(r"-vc(\d+)", t)
+              if m:
+                  vc_val = int(m.group(1))
+                  if vc_val > max_vc:
+                      max_vc = vc_val
+
+          next_vc = max(min_vc, max_vc + 1)
+          steps_ahead = max(0, next_vc - min_vc)
+
+          if bump_patch:
+              parts = base_vn.split(".")
+              if len(parts) >= 3 and parts[-1].isdigit():
+                  parts[-1] = str(int(parts[-1]) + steps_ahead)
+                  next_vn = ".".join(parts)
+              else:
+                  next_vn = f"{base_vn}.{steps_ahead}" if steps_ahead > 0 else base_vn
+          else:
+              next_vn = base_vn
+
+          print(f"Computed versionName={next_vn}, versionCode={next_vc}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={next_vn}\n")
+              out.write(f"version_code={next_vc}\n")
+          EOF
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -54,8 +120,8 @@ jobs:
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-          ORG_GRADLE_PROJECT_versionName: ${{ inputs.version_name }}
-          ORG_GRADLE_PROJECT_versionCode: ${{ inputs.version_code }}
+          ORG_GRADLE_PROJECT_versionName: ${{ steps.version.outputs.version_name }}
+          ORG_GRADLE_PROJECT_versionCode: ${{ steps.version.outputs.version_code }}
         run: |
           PROJECT_DIR="${{ steps.locate.outputs.project_dir }}"
           cd "$PROJECT_DIR"
@@ -75,7 +141,9 @@ jobs:
             echo "APK file not found in $APK_DIR"
             exit 1
           fi
-          OUT_NAME="BeeLock-v${{ inputs.version_name }}(${{ inputs.version_code }})-${{ inputs.build_type }}.apk"
+          VN="${{ steps.version.outputs.version_name }}"
+          VC="${{ steps.version.outputs.version_code }}"
+          OUT_NAME="BeeLock-v${VN}(${VC})-${{ inputs.build_type }}.apk"
           cp "$APK_FILE" "$GITHUB_WORKSPACE/$OUT_NAME"
           echo "apk_path=$GITHUB_WORKSPACE/$OUT_NAME" >> "$GITHUB_OUTPUT"
           echo "Prepared APK: $GITHUB_WORKSPACE/$OUT_NAME"
@@ -83,7 +151,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BeeLock-v${{ inputs.version_name }}-${{ inputs.build_type }}-apk
+          name: BeeLock-v${{ steps.version.outputs.version_name }}-vc${{ steps.version.outputs.version_code }}-${{ inputs.build_type }}-apk
           path: ${{ steps.apk_prep.outputs.apk_path }}
           if-no-files-found: error
 
@@ -91,12 +159,12 @@ jobs:
         if: ${{ inputs.publish_release == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ inputs.version_name }}-vc${{ inputs.version_code }}-${{ inputs.build_type }}
-          name: BeeLock v${{ inputs.version_name }} (${{ inputs.build_type }})
+          tag_name: v${{ steps.version.outputs.version_name }}-vc${{ steps.version.outputs.version_code }}-${{ inputs.build_type }}
+          name: BeeLock v${{ steps.version.outputs.version_name }} (vc${{ steps.version.outputs.version_code }} - ${{ inputs.build_type }})
           body: |
             Automated manual build for **BeeLock** (`bee.tg.lock`).
-            - **Version Name:** `${{ inputs.version_name }}`
-            - **Version Code:** `${{ inputs.version_code }}`
+            - **Version Name:** `${{ steps.version.outputs.version_name }}`
+            - **Version Code:** `${{ steps.version.outputs.version_code }}`
             - **Variant:** `${{ inputs.build_type }}`
           files: ${{ steps.apk_prep.outputs.apk_path }}
           draft: false
