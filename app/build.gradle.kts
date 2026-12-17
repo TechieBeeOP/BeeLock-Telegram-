@@ -10,6 +10,9 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
+val resolvedVersionCode: Int = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 2
+val resolvedVersionName: String = (findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.1"
+
 android {
     namespace = "bee.tg.lock"
     compileSdk = 36
@@ -18,8 +21,8 @@ android {
         applicationId = "bee.tg.lock"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
