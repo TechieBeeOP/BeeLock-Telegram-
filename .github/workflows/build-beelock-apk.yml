@@ -146,14 +146,10 @@ jobs:
           make -j"$(nproc)" >/dev/null
           make install_sw >/dev/null
 
-          # 2. Clone TDLib & generate auto sources via host build
+          # 2. Clone TDLib & build for Android arm64-v8a
           git clone --depth 1 https://github.com/tdlib/td.git /tmp/td
-          mkdir -p /tmp/td/build-host && cd /tmp/td/build-host
-          cmake -G Ninja .. >/dev/null
-          ninja prepare >/dev/null
-
-          # 3. Cross-compile for Android arm64-v8a
           mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
+
           TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
           cmake -G Ninja .. \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
@@ -163,9 +159,9 @@ jobs:
             -DOPENSSL_ROOT_DIR=/tmp/openssl-android-arm64 \
             -DOPENSSL_CRYPTO_LIBRARY=/tmp/openssl-android-arm64/lib/libcrypto.a \
             -DOPENSSL_SSL_LIBRARY=/tmp/openssl-android-arm64/lib/libssl.a \
-            -DOPENSSL_INCLUDE_DIR=/tmp/openssl-android-arm64/include
+            -DOPENSSL_INCLUDE_DIR=/tmp/openssl-android-arm64/include >/dev/null
 
-          ninja -j"$(nproc)"
+          ninja -j"$(nproc)" | tail -n 30
 
           PROJECT_ABS="${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}"
           mkdir -p "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a"
