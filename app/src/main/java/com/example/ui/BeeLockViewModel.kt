@@ -4,11 +4,12 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.cloud.LocalTdLibAdapter
+import com.example.data.cloud.LiveTdLibClientAdapter
 import com.example.data.cloud.PersonalTelegramCredentials
 import com.example.data.cloud.PersonalTelegramCredentialsManager
 import com.example.data.cloud.TdLibReadyCloudRepository
 import com.example.data.cloud.TelegramCloudRepository
+import com.example.data.cloud.TelegramSessionState
 import com.example.data.crypto.BiometricHelper
 import com.example.data.crypto.KeystoreCryptoManager
 import com.example.data.db.BeeLockDatabase
@@ -52,10 +53,11 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
     private val prefsRepo = UserPreferencesRepository(context)
     private val crypto = KeystoreCryptoManager()
     private val credentialsManager = PersonalTelegramCredentialsManager(prefsRepo, crypto)
+    private val tdLibAdapter = LiveTdLibClientAdapter(context)
     private val cloudRepo: TelegramCloudRepository = TdLibReadyCloudRepository(
         context = context,
         db = db,
-        tdLibAdapter = LocalTdLibAdapter(context)
+        tdLibAdapter = tdLibAdapter
     )
     private val storageManager = DeviceStorageManager(context, db, crypto)
 
@@ -181,7 +183,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
             refreshAll()
         }
 
-        // Reactively refresh file list when hidden files pref, sort order, browse path, or stars change
         viewModelScope.launch {
             combine(
                 _currentBrowsePath,
@@ -278,7 +279,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Navigation & Browsing ---
     fun navigateToFolder(path: String) {
         _currentBrowsePath.value = path
     }
@@ -312,7 +312,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
         _filesGridMode.value = !_filesGridMode.value
     }
 
-    // --- Local File Operations ---
     fun createLocalFolder(name: String) {
         viewModelScope.launch {
             storageManager.createFolder(_currentBrowsePath.value, name)
@@ -445,7 +444,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    // --- Cloud Operations ---
     fun createCloudFolder(name: String) {
         viewModelScope.launch {
             cloudRepo.createFolder(name, _currentCloudFolderId.value)
@@ -460,7 +458,7 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
             cloudRepo.uploadFromUri(uri, _currentCloudFolderId.value, wifiOnly)
                 .onSuccess { uploaded ->
                     _downloadCacheBytes.value = cloudRepo.getDownloadCacheBytes()
-                    emitMessage("Uploaded '${uploaded.name}' to BeeLock Cloud")
+                    emitMessage("Uploaded '${uploaded.name}' to Telegram Saved Messages")
                 }
                 .onFailure { emitMessage(it.message ?: "Upload failed") }
         }
@@ -532,8 +530,57 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             credentialsManager.saveCredentials(apiId, apiHash, phone, displayName, verifyImmediately)
-                .onSuccess { state -> emitMessage(state.label) }
+                .onSuccess { state ->
+                    val numericId = apiId.trim().toIntOrNull()
+                    val cleanHash = apiHash.trim()
+                    val cleanPhone = phone.trim()
+
+                    if (numericId != null && numericId > 0 && cleanHash.length >= 16) {
+                        val dbDir = File(context.filesDir, "tdlib_db").absolutePath
+                        tdLibAdapter.configureParameters(numericId, cleanHash, dbDir)
+                    }
+
+                    if (state == TelegramSessionState.AWAITING_CODE && numericId != null && cleanPhone.isNotBlank()) {
+                        tdLibAdapter.sendPhoneNumber(numericId, cleanHash, cleanPhone)
+                            .onSuccess { emitMessage("Verification code sent to $cleanPhone") }
+                            .onFailure { emitMessage(it.message ?: "Failed to send login code") }
+                    } else {
+                        emitMessage(state.label)
+                    }
+                }
                 .onFailure { emitMessage(it.message ?: "Invalid credentials") }
+        }
+    }
+
+    fun submitOtpCode(code: String) {
+        viewModelScope.launch {
+            tdLibAdapter.submitLoginCode(code)
+                .onSuccess {
+                    credentialsManager.updateSessionState(TelegramSessionState.READY_FOR_UPLOAD)
+                    emitMessage(TelegramSessionState.READY_FOR_UPLOAD.label)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Invalid verification code"
+                    if (msg.contains("PASSWORD", ignoreCase = true) || msg.contains("2FA", ignoreCase = true)) {
+                        credentialsManager.updateSessionState(TelegramSessionState.AWAITING_PASSWORD)
+                        emitMessage("Two-step verification password required")
+                    } else {
+                        emitMessage(msg)
+                    }
+                }
+        }
+    }
+
+    fun submitTwoFaPassword(password: String) {
+        viewModelScope.launch {
+            tdLibAdapter.submitTwoFaPassword(password)
+                .onSuccess {
+                    credentialsManager.updateSessionState(TelegramSessionState.READY_FOR_UPLOAD)
+                    emitMessage(TelegramSessionState.READY_FOR_UPLOAD.label)
+                }
+                .onFailure { err ->
+                    emitMessage(err.message ?: "Two-step verification failed")
+                }
         }
     }
 
@@ -552,7 +599,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Sharing ---
     fun createShareLink(fileName: String, filePath: String) {
         viewModelScope.launch {
             val link = cloudRepo.createShareLink(fileName, filePath)
@@ -573,7 +619,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Private Vault & App Lock ---
     fun hasVaultPin(): Boolean = preferences.value.vaultPinHash.isNotBlank()
 
     fun setupVaultPin(pin: String) {
@@ -691,7 +736,6 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Settings Persistence ---
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
     }
