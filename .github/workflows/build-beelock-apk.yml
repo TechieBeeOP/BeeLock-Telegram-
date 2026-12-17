@@ -116,29 +116,30 @@ jobs:
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           chmod +x "$PROJECT_DIR/gradlew"
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-        with:
-          ndk-version: "27.1.12297006"
-          build-tools: "36.0.0"
-          packages: "platform-tools platforms;android-36"
-
-      - name: Build TDLib Android (arm64-v8a) & tdlib.jar
+      - name: Install Android NDK 27.1.12297006
         run: |
           set -e
-          sudo apt-get update
-          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli perl
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "ndk;27.1.12297006" "build-tools;36.0.0"
 
-          # 1. Build OpenSSL for Android arm64-v8a
+      - name: Build TDLib Android (arm64-v8a) & tdlib.jar
+        env:
+          ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/27.1.12297006
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gperf cmake ninja-build zlib1g-dev libssl-dev php-cli perl
+
+          # 1. Build static OpenSSL for Android arm64-v8a
           OPENSSL_VER="3.0.15"
           curl -fsSL "https://www.openssl.org/source/openssl-${OPENSSL_VER}.tar.gz" -o /tmp/openssl.tar.gz
           tar -xzf /tmp/openssl.tar.gz -C /tmp
           cd "/tmp/openssl-${OPENSSL_VER}"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          ./Configure android-arm64 -D__ANDROID_API__=26 no-shared no-tests --prefix=/tmp/openssl-android-arm64
-          make -j"$(nproc)"
-          make install_sw
+          ./Configure android-arm64 -D__ANDROID_API__=26 no-shared no-tests --prefix=/tmp/openssl-android-arm64 >/dev/null
+          make -j"$(nproc)" >/dev/null
+          make install_sw >/dev/null
 
           # 2. Clone TDLib & build
           git clone --depth 1 https://github.com/tdlib/td.git /tmp/td
@@ -150,13 +151,12 @@ jobs:
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-26 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DTD_ENABLE_JNI=ON \
             -DOPENSSL_ROOT_DIR=/tmp/openssl-android-arm64 \
             -DOPENSSL_CRYPTO_LIBRARY=/tmp/openssl-android-arm64/lib/libcrypto.a \
             -DOPENSSL_SSL_LIBRARY=/tmp/openssl-android-arm64/lib/libssl.a \
             -DOPENSSL_INCLUDE_DIR=/tmp/openssl-android-arm64/include
 
-          ninja
+          ninja -j"$(nproc)"
 
           PROJECT_ABS="${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}"
           mkdir -p "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a"
@@ -164,7 +164,7 @@ jobs:
           find /tmp/td -name "libtdjni.so" -exec cp {} "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a/" \; || true
 
           cd /tmp/td
-          php SplitSource.php --td-java-src /tmp/td-java-src
+          php SplitSource.php --td-java-src /tmp/td-java-src >/dev/null
           mkdir -p /tmp/td-classes
           javac -source 17 -target 17 -d /tmp/td-classes $(find /tmp/td-java-src -name "*.java")
           jar cf "$PROJECT_ABS/app/libs/tdlib.jar" -C /tmp/td-classes .
