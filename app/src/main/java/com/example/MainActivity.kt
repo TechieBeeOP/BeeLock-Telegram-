@@ -1,4 +1,4 @@
-package com.example
+package bee.tg.lock
 
 import android.os.Bundle
 import androidx.activity.compose.setContent
