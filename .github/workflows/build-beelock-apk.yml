@@ -174,16 +174,22 @@ jobs:
           mkdir -p "$PROJECT_ABS/app/libs"
           find /tmp/td -name "libtdjni.so" -exec cp {} "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a/" \; || true
 
-          cd /tmp/td
-          if [ -f SplitSource.php ]; then
-            php SplitSource.php --td-java-src /tmp/td-java-src >/dev/null || true
+          # 4. Generate TDLib Java sources & build tdlib.jar
+          rm -rf /tmp/td-java-src /tmp/td-classes
+          mkdir -p /tmp/td-java-src /tmp/td-classes
+          if [ -f /tmp/td/SplitSource.php ]; then
+            (cd /tmp/td && php SplitSource.php --td-java-src /tmp/td-java-src) || true
           fi
-          if [ -d /tmp/td-java-src ]; then
-            mkdir -p /tmp/td-classes
-            javac -source 17 -target 17 -d /tmp/td-classes $(find /tmp/td-java-src -name "*.java") || true
-            if [ -n "$(find /tmp/td-classes -name '*.class' 2>/dev/null)" ]; then
-              jar cf "$PROJECT_ABS/app/libs/tdlib.jar" -C /tmp/td-classes .
-            fi
+          find /tmp/td -path "*/org/drinkless/tdlib/*.java" -exec cp {} /tmp/td-java-src/ \; 2>/dev/null || true
+
+          JAVA_FILES=$(find /tmp/td-java-src -name "*.java" 2>/dev/null || true)
+          if [ -n "$JAVA_FILES" ]; then
+            javac -proc:none -source 17 -target 17 -d /tmp/td-classes $JAVA_FILES
+            jar cf "$PROJECT_ABS/app/libs/tdlib.jar" -C /tmp/td-classes .
+            echo "Built tdlib.jar classes:"
+            jar tf "$PROJECT_ABS/app/libs/tdlib.jar" | head -n 20
+          else
+            echo "No TDLib Java source files found to build tdlib.jar"
           fi
 
       - name: Build APK
