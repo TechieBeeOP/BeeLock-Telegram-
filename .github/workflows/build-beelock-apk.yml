@@ -127,8 +127,20 @@ jobs:
         run: |
           set -e
           sudo apt-get update
-          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli
+          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli perl
 
+          # 1. Build OpenSSL for Android arm64-v8a
+          OPENSSL_VER="3.0.15"
+          curl -fsSL "https://www.openssl.org/source/openssl-${OPENSSL_VER}.tar.gz" -o /tmp/openssl.tar.gz
+          tar -xzf /tmp/openssl.tar.gz -C /tmp
+          cd "/tmp/openssl-${OPENSSL_VER}"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          ./Configure android-arm64 -D__ANDROID_API__=26 no-shared no-tests --prefix=/tmp/openssl-android-arm64
+          make -j"$(nproc)"
+          make install_sw
+
+          # 2. Clone TDLib & build
           git clone --depth 1 https://github.com/tdlib/td.git /tmp/td
           mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
 
@@ -139,14 +151,17 @@ jobs:
             -DANDROID_PLATFORM=android-26 \
             -DCMAKE_BUILD_TYPE=Release \
             -DTD_ENABLE_JNI=ON \
-            -DOPENSSL_ROOT_DIR=/usr
+            -DOPENSSL_ROOT_DIR=/tmp/openssl-android-arm64 \
+            -DOPENSSL_CRYPTO_LIBRARY=/tmp/openssl-android-arm64/lib/libcrypto.a \
+            -DOPENSSL_SSL_LIBRARY=/tmp/openssl-android-arm64/lib/libssl.a \
+            -DOPENSSL_INCLUDE_DIR=/tmp/openssl-android-arm64/include
 
-          ninja tdjni
+          ninja
 
           PROJECT_ABS="${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}"
           mkdir -p "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a"
           mkdir -p "$PROJECT_ABS/app/libs"
-          find /tmp/td -name "libtdjni.so" -exec cp {} "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a/" \;
+          find /tmp/td -name "libtdjni.so" -exec cp {} "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a/" \; || true
 
           cd /tmp/td
           php SplitSource.php --td-java-src /tmp/td-java-src
