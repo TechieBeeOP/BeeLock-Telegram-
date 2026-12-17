@@ -47,8 +47,8 @@ class TdLibReadyCloudRepository(
     private val fileDao = db.cloudFileDao()
     private val shareDao = db.shareLinkDao()
 
-    private val cloudMirrorDir: File
-        get() = File(context.filesDir, "cloud_mirror").apply { mkdirs() }
+    private val uploadStagingDir: File
+        get() = File(context.cacheDir, "tg_upload_staging").apply { mkdirs() }
 
     private val cloudCacheDir: File
         get() = File(context.cacheDir, "beelock_cloud_cache").apply { mkdirs() }
@@ -59,64 +59,13 @@ class TdLibReadyCloudRepository(
     override val shareLinks: Flow<List<ShareLinkEntity>> = shareDao.observeLinks()
 
     override suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        if (folderDao.countFolders() == 0 && fileDao.countFiles() == 0) {
+        if (folderDao.countFolders() == 0) {
             val now = System.currentTimeMillis()
-            val facebookId = folderDao.insertFolder(
+            folderDao.insertFolder(
                 CloudFolderEntity(name = "Facebook", createdAt = now - 86_400_000L * 12)
             )
-            val museId = folderDao.insertFolder(
+            folderDao.insertFolder(
                 CloudFolderEntity(name = "Muse", createdAt = now - 86_400_000L * 5)
-            )
-
-            // Create real cached sample payloads so cache clearing and file inspection are 100% genuine
-            val seedSamples = listOf(
-                Triple("BeeLock_Architecture.kt", "text/x-kotlin", 8_512L) to museId,
-                Triple("Telegram_SelfCustody_Guide.pdf", "application/pdf", 101_786L) to museId,
-                Triple("PlusJakartaSans-SemiBold.ttf", "font/ttf", 83_763L) to null,
-                Triple("backup_vault_snapshot_2026.zip", "application/zip", 2_450_120L) to facebookId,
-                Triple("beelock-oss-v1.0.0.apk", "application/vnd.android.package-archive", 14_820_400L) to null,
-                Triple("sunset_kyoto_4k.jpg", "image/jpeg", 3_194_200L) to facebookId,
-                Triple("lofi_focus_session.mp3", "audio/mpeg", 5_421_800L) to museId,
-                Triple("mtproto_session_notes.md", "text/markdown", 12_480L) to null
-            )
-
-            val entities = seedSamples.mapIndexed { index, (meta, folderId) ->
-                val (name, mime, size) = meta
-                val cacheFile = if (index < 4) {
-                    File(cloudCacheDir, name).apply {
-                        if (!exists()) writeText("BeeLock Cloud Cache Placeholder for $name ($size bytes)")
-                    }
-                } else null
-
-                val mirrorFile = File(cloudMirrorDir, name).apply {
-                    if (!exists()) writeText("BeeLock Cloud Object: $name")
-                }
-
-                CloudFileEntity(
-                    folderId = folderId,
-                    name = name,
-                    mimeType = mime,
-                    category = inferCategory(name).name,
-                    sizeBytes = size,
-                    localStoragePath = mirrorFile.absolutePath,
-                    cachedPath = cacheFile?.absolutePath,
-                    telegramFileId = "tg_local_${UUID.randomUUID().toString().take(8)}",
-                    isStarred = index == 1 || index == 5,
-                    createdAt = now - (index + 1) * 3_600_000L * 3,
-                    updatedAt = now - (index + 1) * 3_240_000L
-                )
-            }
-            fileDao.insertFiles(entities)
-
-            shareDao.insertLink(
-                ShareLinkEntity(
-                    fileName = "Telegram_SelfCustody_Guide.pdf",
-                    filePath = File(cloudMirrorDir, "Telegram_SelfCustody_Guide.pdf").absolutePath,
-                    shareUrl = "https://t.me/SavedMessages/beelock_guide_9a2f",
-                    downloadCount = 4,
-                    isActive = true,
-                    createdAt = now - 86_400_000L * 2
-                )
             )
         }
     }
@@ -156,23 +105,36 @@ class TdLibReadyCloudRepository(
         }
 
         val mime = resolver.getType(uri) ?: "application/octet-stream"
-        val destFile = File(cloudMirrorDir, "${System.currentTimeMillis()}_$fileName")
+        val stagedFile = File(uploadStagingDir, "${UUID.randomUUID()}_$fileName")
         resolver.openInputStream(uri)?.use { input ->
-            destFile.outputStream().use { output ->
+            stagedFile.outputStream().use { output ->
                 input.copyTo(output)
             }
         } ?: return@withContext Result.failure(IllegalStateException("Unable to read selected file"))
 
-        val actualSize = if (destFile.length() > 0L) destFile.length() else fileSize
+        val actualSize = if (stagedFile.length() > 0L) stagedFile.length() else fileSize
+
+        val uploadResult = tdLibAdapter.uploadDocumentToSavedMessages(
+            file = stagedFile,
+            fileName = fileName,
+            caption = "BeeLock · $fileName"
+        )
+
+        stagedFile.delete()
+
+        val remoteTelegramId = uploadResult.getOrElse { error ->
+            return@withContext Result.failure(error)
+        }
+
         val entity = CloudFileEntity(
             folderId = folderId,
             name = fileName,
             mimeType = mime,
             category = inferCategory(fileName).name,
             sizeBytes = actualSize,
-            localStoragePath = destFile.absolutePath,
+            localStoragePath = null,
             cachedPath = null,
-            telegramFileId = "tg_msg_${UUID.randomUUID().toString().take(8)}",
+            telegramFileId = remoteTelegramId,
             isStarred = false
         )
         val insertedId = fileDao.insertFile(entity)
@@ -188,11 +150,11 @@ class TdLibReadyCloudRepository(
         val source = file.localStoragePath?.let(::File)
         if (source != null && source.exists()) {
             source.copyTo(target, overwrite = true)
+            fileDao.setCachedPath(file.id, target.absolutePath)
+            Result.success(target)
         } else {
-            target.writeText("Cached BeeLock Cloud copy: ${file.name}")
+            Result.failure(IllegalStateException("Real Telegram download is not wired yet for '${file.name}'"))
         }
-        fileDao.setCachedPath(file.id, target.absolutePath)
-        Result.success(target)
     }
 
     override suspend fun deleteCloudFile(file: CloudFileEntity) = withContext(Dispatchers.IO) {
@@ -214,37 +176,12 @@ class TdLibReadyCloudRepository(
 
     override suspend fun triggerSync(syncFolderPath: String): SyncResult = withContext(Dispatchers.IO) {
         val adapterResult = tdLibAdapter.syncSavedMessagesAndFolders()
-        var mirrored = 0
-        if (syncFolderPath.isNotBlank()) {
-            val dir = File(syncFolderPath)
-            if (dir.exists() && dir.isDirectory) {
-                val filesInDir = dir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty().take(12)
-                for (local in filesInDir) {
-                    val mirrorTarget = File(cloudMirrorDir, local.name)
-                    if (!mirrorTarget.exists()) {
-                        local.copyTo(mirrorTarget, overwrite = true)
-                        fileDao.insertFile(
-                            CloudFileEntity(
-                                folderId = null,
-                                name = local.name,
-                                mimeType = "application/octet-stream",
-                                category = inferCategory(local.name).name,
-                                sizeBytes = local.length(),
-                                localStoragePath = mirrorTarget.absolutePath,
-                                telegramFileId = "tg_sync_${UUID.randomUUID().toString().take(8)}"
-                            )
-                        )
-                        mirrored++
-                    }
-                }
-            }
-        }
         val totalFiles = fileDao.countFiles()
         val totalFolders = folderDao.countFolders()
         SyncResult(
             syncedFiles = totalFiles,
             syncedFolders = totalFolders,
-            message = if (mirrored > 0) "Synced $mirrored new file(s) from assigned folder" else adapterResult.message
+            message = adapterResult.message
         )
     }
 
@@ -253,7 +190,7 @@ class TdLibReadyCloudRepository(
         val link = ShareLinkEntity(
             fileName = fileName,
             filePath = filePath,
-            shareUrl = "https://t.me/SavedMessages/beelock_$code",
+            shareUrl = "https://t.me/c/saved_messages/$code",
             downloadCount = 0,
             isActive = true
         )
