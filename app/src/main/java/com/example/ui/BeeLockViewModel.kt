@@ -458,7 +458,7 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
             cloudRepo.uploadFromUri(uri, _currentCloudFolderId.value, wifiOnly)
                 .onSuccess { uploaded ->
                     _downloadCacheBytes.value = cloudRepo.getDownloadCacheBytes()
-                    emitMessage("Uploaded '${uploaded.name}' to Telegram Saved Messages")
+                    emitMessage("Uploaded '${uploaded.name}' to BeeLock Cloud")
                 }
                 .onFailure { emitMessage(it.message ?: "Upload failed") }
         }
@@ -541,9 +541,12 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     if (state == TelegramSessionState.AWAITING_CODE && numericId != null && cleanPhone.isNotBlank()) {
-                        tdLibAdapter.sendPhoneNumber(numericId, cleanHash, cleanPhone)
-                            .onSuccess { emitMessage("Verification code sent to $cleanPhone") }
-                            .onFailure { emitMessage(it.message ?: "Failed to send login code") }
+                        val phoneRes: Result<Unit> = tdLibAdapter.sendPhoneNumber(numericId, cleanHash, cleanPhone)
+                        if (phoneRes.isSuccess) {
+                            emitMessage("Verification code sent to $cleanPhone")
+                        } else {
+                            emitMessage(phoneRes.exceptionOrNull()?.message ?: "Failed to send login code")
+                        }
                     } else {
                         emitMessage(state.label)
                     }
@@ -554,33 +557,31 @@ class BeeLockViewModel(application: Application) : AndroidViewModel(application)
 
     fun submitOtpCode(code: String) {
         viewModelScope.launch {
-            tdLibAdapter.submitLoginCode(code)
-                .onSuccess {
-                    credentialsManager.updateSessionState(TelegramSessionState.READY_FOR_UPLOAD)
-                    emitMessage(TelegramSessionState.READY_FOR_UPLOAD.label)
+            val otpRes: Result<Unit> = tdLibAdapter.submitLoginCode(code)
+            if (otpRes.isSuccess) {
+                credentialsManager.updateSessionState(TelegramSessionState.READY_FOR_UPLOAD)
+                emitMessage(TelegramSessionState.READY_FOR_UPLOAD.label)
+            } else {
+                val msg = otpRes.exceptionOrNull()?.message ?: "Invalid verification code"
+                if (msg.contains("PASSWORD", ignoreCase = true) || msg.contains("2FA", ignoreCase = true)) {
+                    credentialsManager.updateSessionState(TelegramSessionState.AWAITING_PASSWORD)
+                    emitMessage("Two-step verification password required")
+                } else {
+                    emitMessage(msg)
                 }
-                .onFailure { err ->
-                    val msg = err.message ?: "Invalid verification code"
-                    if (msg.contains("PASSWORD", ignoreCase = true) || msg.contains("2FA", ignoreCase = true)) {
-                        credentialsManager.updateSessionState(TelegramSessionState.AWAITING_PASSWORD)
-                        emitMessage("Two-step verification password required")
-                    } else {
-                        emitMessage(msg)
-                    }
-                }
+            }
         }
     }
 
     fun submitTwoFaPassword(password: String) {
         viewModelScope.launch {
-            tdLibAdapter.submitTwoFaPassword(password)
-                .onSuccess {
-                    credentialsManager.updateSessionState(TelegramSessionState.READY_FOR_UPLOAD)
-                    emitMessage(TelegramSessionState.READY_FOR_UPLOAD.label)
-                }
-                .onFailure { err ->
-                    emitMessage(err.message ?: "Two-step verification failed")
-                }
+            val pwRes: Result<Unit> = tdLibAdapter.submitTwoFaPassword(password)
+            if (pwRes.isSuccess) {
+                credentialsManager.updateSessionState(TelegramSessionState.READY_FOR_UPLOAD)
+                emitMessage(TelegramSessionState.READY_FOR_UPLOAD.label)
+            } else {
+                emitMessage(pwRes.exceptionOrNull()?.message ?: "Two-step verification failed")
+            }
         }
     }
 
