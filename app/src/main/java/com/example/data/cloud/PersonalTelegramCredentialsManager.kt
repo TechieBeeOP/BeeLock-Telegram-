@@ -4,12 +4,14 @@ import android.content.Context
 import com.example.data.crypto.KeystoreCryptoManager
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
+import java.io.File
 
 enum class TelegramSessionState(val label: String, val isConfigured: Boolean) {
-    NOT_CONFIGURED("Not configured · Local cloud mirror", false),
-    CREDENTIALS_SAVED("API credentials saved · Ready for TDLib session", true),
+    NOT_CONFIGURED("Not configured · No Telegram session", false),
+    CREDENTIALS_SAVED("API credentials saved · TDLib session required", true),
     AWAITING_CODE("Verification code pending", true),
-    CONNECTED_LOCAL_MIRROR("Personal Telegram API ready · Synced", true);
+    TDLIB_MISSING("API saved · libtdjni.so / TDLib missing", false),
+    READY_FOR_UPLOAD("Personal Telegram session ready", true);
 
     companion object {
         fun fromKey(key: String): TelegramSessionState =
@@ -25,11 +27,6 @@ data class PersonalTelegramCredentials(
     val sessionState: TelegramSessionState = TelegramSessionState.NOT_CONFIGURED
 )
 
-/**
- * Encrypts and stores personal Telegram API credentials (api_id, api_hash, phone)
- * using Android Keystore AES-256-GCM before persisting to DataStore.
- * Never embeds or ships hardcoded API keys.
- */
 class PersonalTelegramCredentialsManager(
     private val prefsRepo: UserPreferencesRepository,
     private val crypto: KeystoreCryptoManager
@@ -53,17 +50,19 @@ class PersonalTelegramCredentialsManager(
     ): Result<TelegramSessionState> {
         val cleanId = apiId.trim()
         val cleanHash = apiHash.trim()
-        if (cleanId.toIntOrNull() == null || cleanId.toInt() <= 0) {
+        val numericId = cleanId.toIntOrNull()
+        if (numericId == null || numericId <= 0) {
             return Result.failure(IllegalArgumentException("Enter a valid numeric Telegram api_id from my.telegram.org"))
         }
         if (cleanHash.length < 16) {
             return Result.failure(IllegalArgumentException("Enter a valid Telegram api_hash (at least 16 characters)"))
         }
 
-        val state = if (verifyImmediately && phoneNumber.isNotBlank()) {
-            TelegramSessionState.CONNECTED_LOCAL_MIRROR
-        } else {
-            TelegramSessionState.CREDENTIALS_SAVED
+        val nativeAvailable = TdLibNativeBridge.isTdLibAvailable()
+        val state = when {
+            !nativeAvailable -> TelegramSessionState.TDLIB_MISSING
+            verifyImmediately && phoneNumber.isNotBlank() -> TelegramSessionState.AWAITING_CODE
+            else -> TelegramSessionState.CREDENTIALS_SAVED
         }
 
         prefsRepo.saveTelegramCredentials(
@@ -87,13 +86,31 @@ class PersonalTelegramCredentialsManager(
     }
 }
 
-/**
- * Boundary contract ready for direct native TDLib / MTProto Client.create(...) wiring.
- * When libtdjni.so / TDLib AAR is attached, swap TdLibClientAdapter implementation
- * without changing ViewModel or UI layers.
- */
+object TdLibNativeBridge {
+    @Volatile
+    private var loaded: Boolean? = null
+
+    fun isTdLibAvailable(): Boolean {
+        loaded?.let { return it }
+        val available = try {
+            System.loadLibrary("tdjni")
+            Class.forName("org.drinkless.tdlib.Client")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+        loaded = available
+        return available
+    }
+}
+
 interface TdLibClientAdapter {
     suspend fun configureParameters(apiId: Int, apiHash: String, databaseDir: String): Boolean
+    suspend fun uploadDocumentToSavedMessages(
+        file: File,
+        fileName: String,
+        caption: String = ""
+    ): Result<String>
     suspend fun syncSavedMessagesAndFolders(): SyncResult
 }
 
@@ -104,16 +121,42 @@ data class SyncResult(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-class LocalTdLibAdapter(private val context: Context) : TdLibClientAdapter {
+class RealOrUnboundTdLibAdapter(private val context: Context) : TdLibClientAdapter {
     override suspend fun configureParameters(apiId: Int, apiHash: String, databaseDir: String): Boolean {
-        return apiId > 0 && apiHash.isNotBlank() && context.filesDir.exists()
+        if (!TdLibNativeBridge.isTdLibAvailable()) return false
+        return apiId > 0 && apiHash.isNotBlank() && File(databaseDir).parentFile != null && context.filesDir.exists()
+    }
+
+    override suspend fun uploadDocumentToSavedMessages(
+        file: File,
+        fileName: String,
+        caption: String
+    ): Result<String> {
+        if (!file.exists() || !file.canRead()) {
+            return Result.failure(IllegalStateException("File cannot be read: $fileName"))
+        }
+        if (!TdLibNativeBridge.isTdLibAvailable()) {
+            return Result.failure(
+                IllegalStateException("TDLib native library (libtdjni.so / org.drinkless.tdlib.Client) is not bundled yet")
+            )
+        }
+        return Result.failure(
+            IllegalStateException("TDLib native client is loaded, but live Telegram session/sendMessage handler is not wired yet")
+        )
     }
 
     override suspend fun syncSavedMessagesAndFolders(): SyncResult {
+        if (!TdLibNativeBridge.isTdLibAvailable()) {
+            return SyncResult(
+                syncedFiles = 0,
+                syncedFolders = 0,
+                message = "TDLib not bundled · Real Telegram sync unavailable"
+            )
+        }
         return SyncResult(
             syncedFiles = 0,
             syncedFolders = 0,
-            message = "Cloud mirror synchronized"
+            message = "TDLib ready · Awaiting authenticated Telegram session"
         )
     }
 }
