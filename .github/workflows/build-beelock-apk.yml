@@ -1,4 +1,4 @@
-name: Build BeeLock APK (Manual Only)
+name: Build BeeLock APK & Release (Manual Only)
 
 on:
   workflow_dispatch:
@@ -15,6 +15,13 @@ on:
         description: 'Monotonic versionCode (increment for updates)'
         required: true
         default: '2'
+      publish_release:
+        description: 'Publish to GitHub Releases page (true or false)'
+        required: true
+        default: 'true'
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,14 +36,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Verify Android SDK path
+      - name: Locate project root and make gradlew executable
+        id: locate
         run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "Using Android SDK at: $SDK_DIR"
-          ls -la "$SDK_DIR" || true
-
-      - name: Grant execute permission to Gradle wrapper
-        run: chmod +x ./gradlew
+          if [ -f "./gradlew" ]; then
+            PROJECT_DIR="."
+          elif [ -f "./BeeLock-Telegram-/gradlew" ]; then
+            PROJECT_DIR="BeeLock-Telegram-"
+          else
+            echo "gradlew not found in repository"
+            exit 1
+          fi
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          chmod +x "$PROJECT_DIR/gradlew"
 
       - name: Build APK
         env:
@@ -45,15 +57,47 @@ jobs:
           ORG_GRADLE_PROJECT_versionName: ${{ inputs.version_name }}
           ORG_GRADLE_PROJECT_versionCode: ${{ inputs.version_code }}
         run: |
+          PROJECT_DIR="${{ steps.locate.outputs.project_dir }}"
+          cd "$PROJECT_DIR"
           if [ "${{ inputs.build_type }}" = "debug" ]; then
-            ./gradlew assembleDebug --stacktrace
+            ./gradlew assembleDebug --stacktrace --warning-mode=none
           else
-            ./gradlew assembleRelease --stacktrace
+            ./gradlew assembleRelease --stacktrace --warning-mode=none
           fi
+
+      - name: Prepare APK with versioned name
+        id: apk_prep
+        run: |
+          PROJECT_DIR="${{ steps.locate.outputs.project_dir }}"
+          APK_DIR="$PROJECT_DIR/app/build/outputs/apk/${{ inputs.build_type }}"
+          APK_FILE=$(find "$APK_DIR" -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "APK file not found in $APK_DIR"
+            exit 1
+          fi
+          OUT_NAME="BeeLock-v${{ inputs.version_name }}(${{ inputs.version_code }})-${{ inputs.build_type }}.apk"
+          cp "$APK_FILE" "$GITHUB_WORKSPACE/$OUT_NAME"
+          echo "apk_path=$GITHUB_WORKSPACE/$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "Prepared APK: $GITHUB_WORKSPACE/$OUT_NAME"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: BeeLock-v${{ inputs.version_name }}-${{ inputs.build_type }}-apk
-          path: app/build/outputs/apk/${{ inputs.build_type }}/*.apk
+          path: ${{ steps.apk_prep.outputs.apk_path }}
           if-no-files-found: error
+
+      - name: Publish to GitHub Releases
+        if: ${{ inputs.publish_release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version_name }}-vc${{ inputs.version_code }}-${{ inputs.build_type }}
+          name: BeeLock v${{ inputs.version_name }} (${{ inputs.build_type }})
+          body: |
+            Automated manual build for **BeeLock** (`bee.tg.lock`).
+            - **Version Name:** `${{ inputs.version_name }}`
+            - **Version Code:** `${{ inputs.version_code }}`
+            - **Variant:** `${{ inputs.build_type }}`
+          files: ${{ steps.apk_prep.outputs.apk_path }}
+          draft: false
+          prerelease: false
