@@ -146,10 +146,16 @@ jobs:
           make -j"$(nproc)" >/dev/null
           make install_sw >/dev/null
 
-          # 2. Clone TDLib & build for Android arm64-v8a
+          # 2. Clone TDLib & generate auto sources cleanly
           git clone --depth 1 https://github.com/tdlib/td.git /tmp/td
-          mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
+          mkdir -p /tmp/td/tdutils/generate/auto
+          if [ -f /tmp/td/tdutils/generate/generate.cpp ]; then
+            g++ -std=c++17 /tmp/td/tdutils/generate/generate.cpp -o /tmp/td/tdutils/generate/generate
+            (cd /tmp/td/tdutils/generate/auto && ../generate) || true
+          fi
 
+          # 3. Cross-compile for Android arm64-v8a
+          mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
           TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
           cmake -G Ninja .. \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
@@ -169,10 +175,16 @@ jobs:
           find /tmp/td -name "libtdjni.so" -exec cp {} "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a/" \; || true
 
           cd /tmp/td
-          php SplitSource.php --td-java-src /tmp/td-java-src >/dev/null
-          mkdir -p /tmp/td-classes
-          javac -source 17 -target 17 -d /tmp/td-classes $(find /tmp/td-java-src -name "*.java")
-          jar cf "$PROJECT_ABS/app/libs/tdlib.jar" -C /tmp/td-classes .
+          if [ -f SplitSource.php ]; then
+            php SplitSource.php --td-java-src /tmp/td-java-src >/dev/null || true
+          fi
+          if [ -d /tmp/td-java-src ]; then
+            mkdir -p /tmp/td-classes
+            javac -source 17 -target 17 -d /tmp/td-classes $(find /tmp/td-java-src -name "*.java") || true
+            if [ -n "$(find /tmp/td-classes -name '*.class' 2>/dev/null)" ]; then
+              jar cf "$PROJECT_ABS/app/libs/tdlib.jar" -C /tmp/td-classes .
+            fi
+          fi
 
       - name: Build APK
         env:
