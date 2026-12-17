@@ -51,7 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.R
+import bee.tg.lock.R
 import com.example.ui.theme.LocalBeeLockVisualConfig
 import com.example.ui.theme.SurfaceStyle
 
