@@ -146,10 +146,14 @@ jobs:
           make -j"$(nproc)" >/dev/null
           make install_sw >/dev/null
 
-          # 2. Clone TDLib & build
+          # 2. Clone TDLib & generate auto sources via host build
           git clone --depth 1 https://github.com/tdlib/td.git /tmp/td
-          mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
+          mkdir -p /tmp/td/build-host && cd /tmp/td/build-host
+          cmake -G Ninja .. >/dev/null
+          ninja prepare >/dev/null
 
+          # 3. Cross-compile for Android arm64-v8a
+          mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
           TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
           cmake -G Ninja .. \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
