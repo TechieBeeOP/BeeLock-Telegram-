@@ -116,6 +116,44 @@ jobs:
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           chmod +x "$PROJECT_DIR/gradlew"
 
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: "27.1.12297006"
+          build-tools: "36.0.0"
+          packages: "platform-tools platforms;android-36"
+
+      - name: Build TDLib Android (arm64-v8a) & tdlib.jar
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y gperf cmake ninja-build zlib1g-dev libssl-dev php-cli
+
+          git clone --depth 1 https://github.com/tdlib/td.git /tmp/td
+          mkdir -p /tmp/td/build-android && cd /tmp/td/build-android
+
+          TOOLCHAIN="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          cmake -G Ninja .. \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTD_ENABLE_JNI=ON \
+            -DOPENSSL_ROOT_DIR=/usr
+
+          ninja tdjni
+
+          PROJECT_ABS="${{ github.workspace }}/${{ steps.locate.outputs.project_dir }}"
+          mkdir -p "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$PROJECT_ABS/app/libs"
+          find /tmp/td -name "libtdjni.so" -exec cp {} "$PROJECT_ABS/app/src/main/jniLibs/arm64-v8a/" \;
+
+          cd /tmp/td
+          php SplitSource.php --td-java-src /tmp/td-java-src
+          mkdir -p /tmp/td-classes
+          javac -source 17 -target 17 -d /tmp/td-classes $(find /tmp/td-java-src -name "*.java")
+          jar cf "$PROJECT_ABS/app/libs/tdlib.jar" -C /tmp/td-classes .
+
       - name: Build APK
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
